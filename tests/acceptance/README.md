@@ -44,6 +44,10 @@ powershell -ExecutionPolicy Bypass -File .\e2e_window.ps1 `
 
 `cdp_display_flow.mjs` + `e2e_display.ps1` 验证「全屏」截图按 `capture.multi_monitor` 设置抓对范围：`per-monitor`（默认）只抓 `current_display`（应用窗口所在屏），`virtual` 抓整个虚拟桌面。脚本对两种模式各跑一次，断言 PNG 尺寸与对应目标一致。`run_all.ps1` 已包含两项（`E2E full-screen capture mode (per-monitor/virtual)`）。
 
+### 录制控制台控制按钮（e2e_recorder_controls.ps1）
+
+`cdp_recorder_controls.mjs` + `e2e_recorder_controls.ps1` 在 380×520 矮窗口下开启录制（默认音频开启触发「音频不可用」错误提示），断言暂停/停止按钮仍在可视区域内且点击「停止」能结束录制。回归此前错误卡片把控制按钮挤出屏幕的问题。`run_all.ps1` 已包含该检查项（`E2E recorder pause/stop visible with audio error`）。
+
 ### GPU 渲染窗口（gpu_window.ps1）
 
 `e2e_window.ps1` 的目标窗口是 WinForms（GDI 渲染）。微信 / QQ / Chromium 等由 DWM 合成，GDI `GetWindowDC` 抓到的是全黑位图。`gpu_window.ps1` 用同一套 CDP 真实 UI 链路抓一个**正在运行的真实 GPU 窗口**（默认找 QQ，可用 `-ProcessName` / `-Hwnd` 指定），并断言：

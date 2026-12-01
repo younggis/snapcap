@@ -211,34 +211,37 @@ const remediation = computed(() =>
         </div>
       </section>
 
-      <section class="controls">
-        <template v-if="!capture.isRecording.value">
-          <button class="ios-btn ios-btn--red record-btn" :disabled="!canStart" @click="start">
-            <span class="btn-orb" />
-            开始录制
-          </button>
-          <div class="hotkey-hint">也可按 Alt + R 开始录制</div>
-        </template>
-        <template v-else>
-          <div class="control-row">
-            <button class="ios-btn ios-btn--gray pause-btn" @click="capture.isPaused.value ? capture.resumeRecording() : capture.pauseRecording()">
-              <svg v-if="!capture.isPaused.value" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-                <rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" />
-              </svg>
-              <svg v-else viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-                <path d="M8 5l11 7-11 7z" />
-              </svg>
-              {{ capture.isPaused.value ? '继续' : '暂停' }}
-            </button>
-            <button class="ios-btn ios-btn--red stop-btn" @click="stop">
-              <span class="stop-square" />
-              停止
-            </button>
-          </div>
-          <div class="hotkey-hint">Alt + P 暂停 / 继续 · 托盘菜单也可停止</div>
-        </template>
-      </section>
     </div>
+
+    <!-- 控制栏固定在窗口底部，不随内容滚动：错误提示（如音频不可用）出现时
+         也不会把暂停/停止按钮挤出可视区域。 -->
+    <section class="controls action-bar">
+      <template v-if="!capture.isRecording.value">
+        <button class="ios-btn ios-btn--red record-btn" :disabled="!canStart" @click="start">
+          <span class="btn-orb" />
+          开始录制
+        </button>
+        <div class="hotkey-hint">也可按 Alt + R 开始录制</div>
+      </template>
+      <template v-else>
+        <div class="control-row">
+          <button class="ios-btn ios-btn--gray pause-btn" @click="capture.isPaused.value ? capture.resumeRecording() : capture.pauseRecording()">
+            <svg v-if="!capture.isPaused.value" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+              <rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" />
+            </svg>
+            <svg v-else viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+              <path d="M8 5l11 7-11 7z" />
+            </svg>
+            {{ capture.isPaused.value ? '继续' : '暂停' }}
+          </button>
+          <button class="ios-btn ios-btn--red stop-btn" @click="stop">
+            <span class="stop-square" />
+            停止
+          </button>
+        </div>
+        <div class="hotkey-hint">Alt + P 暂停 / 继续 · 托盘菜单也可停止</div>
+      </template>
+    </section>
     </template>
   </div>
 </template>
@@ -415,6 +418,13 @@ const remediation = computed(() =>
 .result-actions .ios-btn { flex: 1; }
 .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 
+/* 控制栏固定在底部：始终可见，不被错误提示/滚动内容挤出屏幕 */
+.controls.action-bar {
+  flex: none;
+  padding: var(--sp-3) var(--window-pad);
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
 .record-btn { width: 100%; font-size: var(--fs-body); }
 .btn-orb {
   width: 12px; height: 12px; border-radius: var(--r-pill);
