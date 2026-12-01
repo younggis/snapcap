@@ -134,6 +134,11 @@ export function listDisplays(): Promise<DisplayInfo[]> {
   return isTauri() ? tauriInvoke('list_displays') : Promise.resolve(MOCK_DISPLAYS)
 }
 
+/** 当前显示器（应用窗口所在屏），供录制台「显示器」选项使用。 */
+export function currentDisplay(): Promise<DisplayInfo> {
+  return isTauri() ? tauriInvoke('current_display') : Promise.resolve(MOCK_DISPLAYS[0])
+}
+
 export function listWindows(): Promise<WindowInfo[]> {
   return isTauri() ? tauriInvoke('list_windows') : Promise.resolve(MOCK_WINDOWS)
 }

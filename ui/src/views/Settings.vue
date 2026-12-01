@@ -299,6 +299,20 @@ function onEntry(id: EntryDef['id']) {
             返回
           </button>
 
+          <div class="ios-section-header">截图与录制</div>
+          <div class="ios-group">
+            <div class="ios-row column">
+              <div class="ios-row-main">
+                <span class="ios-row-label">多显示器</span>
+                <span class="ios-row-detail">{{ settings.capture.multi_monitor === 'per-monitor' ? '全屏截图/录制只抓应用窗口所在的当前屏幕' : '全屏截图/录制抓取所有扩展屏拼成的整个桌面' }}</span>
+              </div>
+              <div class="segmented">
+                <button :class="{ active: settings.capture.multi_monitor === 'per-monitor' }" @click="settings.capture.multi_monitor = 'per-monitor'">当前屏</button>
+                <button :class="{ active: settings.capture.multi_monitor === 'virtual' }" @click="settings.capture.multi_monitor = 'virtual'">全部屏幕</button>
+              </div>
+            </div>
+          </div>
+
           <div class="ios-section-header">外观</div>
           <div class="ios-group">
             <div class="ios-row">

@@ -3,8 +3,8 @@ import { computed, onMounted, ref } from 'vue'
 import StatsBadge from '../components/StatsBadge.vue'
 import { useCapture } from '../composables/useCapture'
 import { useSettings } from '../composables/useSettings'
-import { localBus, onHotkey, openRegionOverlay, openOutputDir, revealFile } from '../ipc'
-import { ERROR_REMEDIATIONS, type CaptureTarget, type RecordingResult, type SelectionPayload } from '../types'
+import { currentDisplay, listDisplays, localBus, onHotkey, openRegionOverlay, openOutputDir, revealFile } from '../ipc'
+import { ERROR_REMEDIATIONS, type CaptureTarget, type DisplayInfo, type RecordingResult, type SelectionPayload } from '../types'
 import { showSettings } from '../window'
 
 const capture = useCapture()
@@ -28,15 +28,19 @@ const targetKind = ref<'full' | 'display' | 'region' | 'window'>('full')
 const region = ref<SelectionPayload | null>(null)
 const selectedHwnd = ref<number | null>(null)
 const lastResult = ref<RecordingResult | null>(null)
+const displays = ref<DisplayInfo[]>([])
+const selectedDisplay = ref<number | null>(null)
 
 const target = computed<CaptureTarget>(() => {
   switch (targetKind.value) {
     case 'full': return { kind: 'full' }
-    case 'display': return { kind: 'display', monitor_handle: 1 }
+    case 'display': return { kind: 'display', monitor_handle: selectedDisplay.value ?? 0 }
     case 'region': return { kind: 'region', rect: region.value?.rect ?? { x: 0, y: 0, width: 1280, height: 720 } }
     case 'window': return { kind: 'window', hwnd: selectedHwnd.value ?? 0, include_border: true }
   }
 })
+const displayLabel = (d: DisplayInfo) =>
+  `${d.is_primary ? '主屏 · ' : ''}${d.name} ${d.rect.width}×${d.rect.height}`
 
 const canStart = computed(() => !capture.isRecording.value && !capture.busy.value)
 const stateLabel = computed(() => {
@@ -51,6 +55,14 @@ const stateLabel = computed(() => {
 
 onMounted(async () => {
   await capture.listen()
+  try {
+    displays.value = await listDisplays()
+    // 默认选中应用窗口所在的当前显示器
+    const cur = await currentDisplay()
+    selectedDisplay.value = displays.value.some((d) => d.handle === cur.handle)
+      ? cur.handle
+      : (displays.value.find((d) => d.is_primary)?.handle ?? displays.value[0]?.handle ?? null)
+  } catch { /* 浏览器演示下使用默认目标 */ }
   localBus.on('overlay:selection', (p) => {
     const sel = p as SelectionPayload
     if (!sel.cancelled) region.value = sel
@@ -174,6 +186,11 @@ const remediation = computed(() =>
           <button :class="{ active: targetKind === 'display' }" @click="targetKind = 'display'">显示器</button>
           <button :class="{ active: targetKind === 'region' }" @click="pickRegion">区域</button>
           <button :class="{ active: targetKind === 'window' }" @click="pickWindow">窗口</button>
+        </div>
+        <div v-if="targetKind === 'display'" class="region-hint">
+          <select v-model.number="selectedDisplay" class="display-select">
+            <option v-for="d in displays" :key="d.handle" :value="d.handle">{{ displayLabel(d) }}</option>
+          </select>
         </div>
         <div v-if="targetKind === 'region'" class="region-hint">
           {{ region ? `${region.rect.width} × ${region.rect.height} @ ${region.rect.x}, ${region.rect.y}` : '尚未选择区域，点按「区域」开始框选' }}
@@ -351,6 +368,16 @@ const remediation = computed(() =>
   color: var(--primary);
   font-size: var(--fs-caption);
   font-family: var(--font-mono);
+}
+.display-select {
+  width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-button);
+  background: var(--surface);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
 }
 
 .error-card {

@@ -15,6 +15,7 @@
 | 命令 | 参数 | 返回 |
 |---|---|---|
 | `list_displays` | — | `Vec<DisplayInfo>` |
+| `current_display` | — | `DisplayInfo`（应用主窗口所在的当前显示器） |
 | `list_windows` | — | `Vec<WindowInfo>` |
 | `open_region_overlay` | `mode: "screenshot" \| "record" \| "window"` | `SelectionPayload`（`window` 模式返回用户点击的窗口 `hwnd`） |
 | `screenshot_capture` | `target: CaptureTarget`, `options: ScreenshotOptions` | `ScreenshotResult` |

@@ -290,6 +290,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             ipc::list_displays,
+            ipc::current_display,
             ipc::list_windows,
             ipc::get_virtual_desktop,
             ipc::exclude_self_from_capture,

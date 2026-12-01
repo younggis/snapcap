@@ -53,6 +53,73 @@ pub fn list_displays() -> Result<Vec<DisplayInfo>, AppError> {
     list_displays_impl().map_err(AppError::from)
 }
 
+/// 返回「当前显示器」：应用主窗口所在的那块屏幕（与一般软件的“当前屏幕”一致）。
+/// 用 MonitorFromWindow(主窗口) 判定；主窗口不可见时退回前台窗口，再退回主显示器。
+#[tauri::command]
+pub fn current_display(app: AppHandle) -> Result<DisplayInfo, AppError> {
+    current_display_impl(&app).map_err(AppError::from)
+}
+
+#[cfg(windows)]
+fn current_display_impl(app: &AppHandle) -> Result<DisplayInfo> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTOPRIMARY};
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    use tauri::Manager;
+
+    // tauri 使用 windows 0.62 的 HWND，本项目用 0.58；统一经裸指针转换。
+    let hwnd_raw: isize = app
+        .get_webview_window("main")
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| h.0 as isize)
+        .unwrap_or(0);
+    let hwnd: HWND = if hwnd_raw != 0 {
+        HWND(hwnd_raw as *mut core::ffi::c_void)
+    } else {
+        unsafe { GetForegroundWindow() }
+    };
+    let hmonitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY) };
+    display_info_from_monitor(hmonitor)
+}
+
+#[cfg(not(windows))]
+fn current_display_impl(_app: &AppHandle) -> Result<DisplayInfo> {
+    let displays = list_displays_impl()?;
+    displays
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("没有可用显示器"))
+}
+
+/// 把单个 HMONITOR 转成 DisplayInfo（list_displays 与 current_display 共用）。
+#[cfg(windows)]
+fn display_info_from_monitor(hmonitor: windows::Win32::Graphics::Gdi::HMONITOR) -> Result<DisplayInfo> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFOEXW};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
+
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    ensure!(
+        unsafe { GetMonitorInfoW(hmonitor, &mut info.monitorInfo) }.as_bool(),
+        "GetMonitorInfoW 失败"
+    );
+    let r = info.monitorInfo.rcMonitor;
+    let name = String::from_utf16_lossy(&info.szDevice)
+        .trim_end_matches('\0')
+        .to_string();
+    let mut dpi_x = 96u32;
+    let mut dpi_y = 96u32;
+    let _ = unsafe { GetDpiForMonitor(hmonitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
+    Ok(DisplayInfo {
+        handle: hmonitor.0 as isize,
+        name,
+        is_primary: (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0,
+        rect: Rect::new(r.left, r.top, (r.right - r.left) as u32, (r.bottom - r.top) as u32),
+        scale_factor: (dpi_x as f64 / 96.0).max(0.25),
+    })
+}
+
 #[cfg(windows)]
 fn list_displays_impl() -> Result<Vec<DisplayInfo>> {
     use windows::Win32::Foundation::{LPARAM, RECT};
@@ -389,6 +456,34 @@ pub async fn overlay_submit(
 
 // ---- 截图 -----------------------------------------------------------------
 
+/// 按多显示器设置解析采集目标：
+/// - `per-monitor`（默认）：`full` 表示「当前显示器」，抓应用窗口所在的那块屏；
+/// - `virtual`：`full` 保持抓整个虚拟桌面（所有扩展屏拼成的大画布）。
+///
+/// 在命令入口统一解析，这样主界面按钮、全局热键、录制台三条路径行为一致。
+fn resolve_target(target: CaptureTarget, app: &AppHandle, state: &AppState) -> CaptureTarget {
+    use crate::config::MultiMonitorMode;
+    if state.config.read().capture.multi_monitor != MultiMonitorMode::PerMonitor {
+        return target;
+    }
+    if !matches!(target, CaptureTarget::Full) {
+        return target;
+    }
+    match current_display_impl(app) {
+        Ok(d) => {
+            tracing::info!(
+                "full -> 当前显示器 hwnd={} rect={}x{}",
+                d.handle, d.rect.width, d.rect.height
+            );
+            CaptureTarget::Display { monitor_handle: d.handle }
+        }
+        Err(err) => {
+            tracing::warn!("解析当前显示器失败，回退整屏: {err:#}");
+            target
+        }
+    }
+}
+
 /// 抓帧 -> 裁剪 -> 编码 -> data URL，结果缓存在 AppState 供后续输出 / 标注。
 /// 注意：GDI 抓屏 + PNG 编码是重活，必须放到 blocking 线程池，
 /// 否则会阻塞 Tauri 的 async executor，导致 UI 无响应。
@@ -400,6 +495,7 @@ pub async fn screenshot_capture(
     state: State<'_, AppState>,
 ) -> Result<ScreenshotResult, AppError> {
     let app_state = state.inner().clone();
+    let target = resolve_target(target, &app, &app_state);
     // 主要手段：WDA_EXCLUDEFROMCAPTURE（在 setup 中已设置，这里重试以防窗口重建）。
     // 对用户仍可见，但对所有采集 API 不可见，无 hide()/show() 时序竞态。
     let _ = exclude_self_from_capture(app.clone());
@@ -597,6 +693,7 @@ pub async fn record_start(
 ) -> Result<SessionId, AppError> {
     let app_state = state.inner().clone();
     let app_handle = app.clone();
+    let target = resolve_target(target, &app, &app_state);
     // 录制同样让自身窗口对采集不可见（WDA 在 setup 已设置，这里重试）。
     let _ = exclude_self_from_capture(app.clone());
     tauri::async_runtime::spawn_blocking(move || {

@@ -40,6 +40,10 @@ powershell -ExecutionPolicy Bypass -File .\e2e_window.ps1 `
 
 重点覆盖曾出现的回归：Enter/Esc 全局快捷键原先常驻注册，会在系统层吞掉按键，导致标注输入框回车无法提交文字。现在这两个键只在选区覆盖层打开期间注册。`run_all.ps1` 已包含该检查项（`E2E text annotation`）。
 
+### 多显示器策略（e2e_display.ps1）
+
+`cdp_display_flow.mjs` + `e2e_display.ps1` 验证「全屏」截图按 `capture.multi_monitor` 设置抓对范围：`per-monitor`（默认）只抓 `current_display`（应用窗口所在屏），`virtual` 抓整个虚拟桌面。脚本对两种模式各跑一次，断言 PNG 尺寸与对应目标一致。`run_all.ps1` 已包含两项（`E2E full-screen capture mode (per-monitor/virtual)`）。
+
 ### GPU 渲染窗口（gpu_window.ps1）
 
 `e2e_window.ps1` 的目标窗口是 WinForms（GDI 渲染）。微信 / QQ / Chromium 等由 DWM 合成，GDI `GetWindowDC` 抓到的是全黑位图。`gpu_window.ps1` 用同一套 CDP 真实 UI 链路抓一个**正在运行的真实 GPU 窗口**（默认找 QQ，可用 `-ProcessName` / `-Hwnd` 指定），并断言：

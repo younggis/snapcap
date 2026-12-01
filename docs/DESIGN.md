@@ -479,6 +479,7 @@ pub enum AnnotationOp {
 | 命令 | 参数 | 返回 |
 |---|---|---|
 | `list_displays` | — | `Vec<DisplayInfo>` |
+| `current_display` | — | `DisplayInfo`（应用窗口所在的当前显示器） |
 | `list_windows` | — | `Vec<WindowInfo>` |
 | `open_region_overlay` | `mode: "screenshot" \| "record" \| "window"` | `SelectionResult`（`window` 返回选中的 `hwnd`） |
 | `screenshot_capture` | `target, options` | `ScreenshotResult { id, width, height, bytes? }` |
@@ -518,7 +519,7 @@ pub enum AnnotationOp {
 ```json
 {
   "general": { "autostart": true, "minimize_to_tray": true, "language": "zh-CN" },
-  "capture": { "fps": 60, "cursor": true, "click_highlight": true, "multi_monitor": "virtual" },
+  "capture": { "fps": 60, "cursor": true, "click_highlight": true, "multi_monitor": "per-monitor" },
   "video": {
     "codec": "h264",
     "quality": { "mode": "cqp", "cqp": 20 },

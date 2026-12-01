@@ -72,7 +72,7 @@ impl Default for CaptureSettings {
             fps: 60,
             cursor: true,
             click_highlight: true,
-            multi_monitor: MultiMonitorMode::Virtual,
+            multi_monitor: MultiMonitorMode::PerMonitor,
         }
     }
 }
@@ -281,6 +281,7 @@ mod tests {
     fn default_settings_match_spec() {
         let s = Settings::default();
         assert_eq!(s.capture.fps, 60);
+        assert_eq!(s.capture.multi_monitor, MultiMonitorMode::PerMonitor);
         assert_eq!(s.video.quality.cqp, 20);
         assert_eq!(s.screenshot.jpeg_quality, 92);
         assert!(s.general.autostart);

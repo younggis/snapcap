@@ -140,7 +140,7 @@ export interface Settings {
 /** 与设计文档 §12 一致的默认值。 */
 export const DEFAULT_SETTINGS: Settings = {
   general: { autostart: true, minimize_to_tray: true, language: 'zh-CN' },
-  capture: { fps: 60, cursor: true, click_highlight: true, multi_monitor: 'virtual' },
+  capture: { fps: 60, cursor: true, click_highlight: true, multi_monitor: 'per-monitor' },
   video: {
     codec: 'h264',
     quality: { mode: 'cqp', cqp: 20 },

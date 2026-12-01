@@ -158,6 +158,17 @@ Check 'E2E window capture UI (recognition + real Enter + PNG file)' {
   ($summary -join ' | ').Trim()
 }
 
+foreach ($mode in @('per-monitor', 'virtual')) {
+  Check "E2E full-screen capture mode ($mode)" {
+    $e2e = Join-Path $PSScriptRoot 'e2e_display.ps1'
+    if (-not (Test-Path $e2e)) { throw 'e2e_display.ps1 not found' }
+    $out = Invoke-Quiet { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $e2e -Exe (Join-Path $Repo 'releases\snapcap.exe') -Repo $Repo -Mode $mode 2>&1 | Out-String }
+    if ($LASTEXITCODE -ne 0) { throw ($out.Trim() -replace '\s+', ' ') }
+    $summary = $out -split "`n" | Where-Object { $_ -match '^(SETTINGS|DISPLAYS|CAPTURE|RESULT)' }
+    ($summary -join ' | ').Trim()
+  }
+}
+
 Check 'E2E text annotation (real Enter commits + color applied)' {
   $e2e = Join-Path $PSScriptRoot 'e2e_text_annotation.ps1'
   if (-not (Test-Path $e2e)) { throw 'e2e_text_annotation.ps1 not found' }
