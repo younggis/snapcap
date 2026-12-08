@@ -4,7 +4,7 @@
 //! SinkWriter 自动选择硬件或软件编码器。文件先写 `.tmp`，Finalize 后原子重命名。
 //! 崩溃恢复的 `.tmp`/`.bak` 扫描为真实文件操作。
 
-use crate::audio::aac::EncodedAudioSample;
+use crate::audio::aac::{AudioInputFormat, AudioSpec, EncodedAudioSample};
 use crate::encode::EncodedPacket;
 use crate::error::{AppError, E_TIMEOUT};
 use crate::models::RecoveryCandidate;
@@ -20,8 +20,8 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_AUDIO_FLOAT_SAMPLES_PER_SECOND, MF_MT_AAC_PAYLOAD_TYPE,
     MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE,
     MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
-    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_YUV_MATRIX, MF_VERSION, MFMediaType_Audio,
-    MFMediaType_Video, MFVideoFormat_H264, MFVideoFormat_NV12,
+    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_USER_DATA, MF_MT_YUV_MATRIX, MF_VERSION,
+    MFMediaType_Audio, MFMediaType_Video, MFVideoFormat_H264, MFVideoFormat_NV12,
 };
 
 /// MP4 SinkWriter 封装器。
@@ -31,6 +31,8 @@ pub struct Mp4Writer {
     writer: Option<IMFSinkWriter>,
     video_index: u32,
     audio_index: Option<u32>,
+    /// 已协商的音频规格（仅在 audio_index 存在时有效）。
+    audio_spec: AudioSpec,
 }
 
 impl Mp4Writer {
@@ -78,18 +80,26 @@ impl Mp4Writer {
         unsafe { writer.SetInputMediaType(video_index, &video_in, None) }
             .map_err(|e| anyhow!("设置视频输入类型失败: {e:?}"))?;
 
-        // ---- 音频：输出 AAC，输入 32-bit float PCM ----
+        // ---- 音频：输出 AAC，输入按系统编码器能力自动协商 ----
         // 若系统缺少 AAC 编码器则优雅降级为无声视频，不阻断录制。
-        let audio_index = if has_audio {
+        let (audio_index, audio_spec) = if has_audio {
             match setup_audio_stream(&writer) {
-                Ok(ai) => Some(ai),
+                Ok((ai, spec)) => (Some(ai), spec),
                 Err(err) => {
                     eprintln!("[MF] 音频流不可用，降级为无声: {err:#}");
-                    None
+                    (None, AudioSpec {
+                        format: AudioInputFormat::I16,
+                        rate: 48_000,
+                        channels: 2,
+                    })
                 }
             }
         } else {
-            None
+            (None, AudioSpec {
+                format: AudioInputFormat::I16,
+                rate: 48_000,
+                channels: 2,
+            })
         };
 
         unsafe { writer.BeginWriting() }.map_err(|e| anyhow!("BeginWriting 失败: {e:?}"))?;
@@ -100,6 +110,7 @@ impl Mp4Writer {
             writer: Some(writer),
             video_index,
             audio_index,
+            audio_spec,
         })
     }
 
@@ -111,7 +122,12 @@ impl Mp4Writer {
             .map_err(|e| anyhow!("写入视频帧失败: {e:?}"))
     }
 
-    /// 写入一帧 16-bit PCM 音频。
+    /// 已协商的音频规格（供编码前端做降混 / 重采样 / PCM 转换）。
+    pub fn audio_spec(&self) -> AudioSpec {
+        self.audio_spec
+    }
+
+    /// 写入一帧 PCM 音频（格式由 audio_input_format 决定）。
     pub fn write_audio(&mut self, sample: &EncodedAudioSample) -> Result<()> {
         let index = match self.audio_index {
             Some(i) => i,
@@ -185,29 +201,91 @@ fn make_video_type(
 }
 
 /// 在 SinkWriter 上配置 AAC 音频流；失败时由调用方降级为无声。
-fn setup_audio_stream(writer: &IMFSinkWriter) -> Result<u32> {
-    let out = make_audio_type(&MFAudioFormat_AAC, 192_000)?;
+///
+/// 不同机器的 AAC 编码器接受的输入类型不同（本机拒绝 32-bit float 但接受
+/// PCM16），因此按 F32 → PCM16 的顺序协商，返回实际可用的格式。
+fn setup_audio_stream(writer: &IMFSinkWriter) -> Result<(u32, AudioSpec)> {
+    let (rate, channels) = probe_aac_input()?;
+    eprintln!("[MF] AAC probe -> {rate}Hz {channels}ch");
+    // 192kbps ≈ 24000 字节/秒（MF_MT_AUDIO_AVG_BYTES_PER_SECOND 单位是字节）。
+    let out = make_audio_type(&MFAudioFormat_AAC, 192_000 / 8, rate, channels)?;
     let ai = unsafe { writer.AddStream(&out) }.map_err(|e| anyhow!("添加音频流失败: {e:?}"))?;
-    let input = make_audio_type_float(48_000)?;
-    unsafe { writer.SetInputMediaType(ai, &input, None) }
-        .map_err(|e| anyhow!("设置音频输入类型失败: {e:?}"))?;
-    Ok(ai)
+
+    let candidates = [
+        (AudioInputFormat::I16, make_audio_type_pcm16(rate, channels)?),
+        (AudioInputFormat::F32, make_audio_type_float(rate, channels)?),
+    ];
+    let mut last_err = None;
+    for (format, input) in candidates {
+        match unsafe { writer.SetInputMediaType(ai, &input, None) } {
+            Ok(()) => {
+                eprintln!("[MF] 音频输入: {format:?} {rate}Hz {channels}ch");
+                return Ok((ai, AudioSpec { format, rate, channels }));
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(anyhow!("设置音频输入类型失败: {:?}", last_err))
 }
 
-/// 构造 32-bit 浮点 PCM 输入媒体类型（AAC 编码器要求）。
-fn make_audio_type_float(rate: u32) -> Result<windows::Win32::Media::MediaFoundation::IMFMediaType> {
+/// 查询系统 AAC 编码器支持的输入采样率/声道数。
+/// 不同机器能力不同（本机仅 44100Hz），优先 48kHz 立体声。
+fn probe_aac_input() -> Result<(u32, u32)> {
+    use windows::Win32::Media::MediaFoundation::IMFTransform;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+
+    // Microsoft AAC Audio Encoder MFT
+    let clsid = windows::core::GUID::from_u128(0x93af0c51_2275_45d2_a35b_f2ba21caed00);
+    let transform: IMFTransform =
+        unsafe { CoCreateInstance(&clsid, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| anyhow!("创建 AAC 编码器失败: {e:?}"))?;
+    let mut first: Option<(u32, u32)> = None;
+    for i in 0..16u32 {
+        let Ok(mt) = (unsafe { transform.GetInputAvailableType(0, i) }) else { break };
+        let rate = unsafe { mt.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND) }.unwrap_or(0);
+        let ch = unsafe { mt.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS) }.unwrap_or(0);
+        if rate == 0 || ch == 0 {
+            continue;
+        }
+        if first.is_none() {
+            first = Some((rate, ch));
+        }
+        if rate == 48_000 && ch == 2 {
+            return Ok((48_000, 2));
+        }
+    }
+    first.ok_or_else(|| anyhow!("AAC 编码器没有可用的输入类型"))
+}
+
+/// 构造 16-bit 整型 PCM 输入媒体类型（兼容性最好的 AAC 输入）。
+fn make_audio_type_pcm16(rate: u32, channels: u32) -> Result<windows::Win32::Media::MediaFoundation::IMFMediaType> {
+    use windows::Win32::Media::MediaFoundation::MFAudioFormat_PCM;
+    let mt = unsafe { MFCreateMediaType() }.map_err(|e| anyhow!("MFCreateMediaType: {e:?}"))?;
+    unsafe {
+        mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        mt.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
+        mt.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, rate)?;
+        mt.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, channels)?;
+        mt.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        mt.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, channels * 2)?;
+        mt.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * channels * 2)?;
+    }
+    Ok(mt)
+}
+
+/// 构造 32-bit 浮点 PCM 输入媒体类型（部分机器的 AAC 编码器支持）。
+fn make_audio_type_float(rate: u32, channels: u32) -> Result<windows::Win32::Media::MediaFoundation::IMFMediaType> {
     let mt = unsafe { MFCreateMediaType() }.map_err(|e| anyhow!("MFCreateMediaType: {e:?}"))?;
     unsafe {
         mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
         mt.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)?;
         mt.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, rate)?;
-        mt.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+        mt.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, channels)?;
         mt.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 32)?;
-        mt.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 8)?;
-        mt.SetUINT32(&MF_MT_AUDIO_CHANNEL_MASK, 0x3)?; // FRONT_LEFT | FRONT_RIGHT
+        mt.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, channels * 4)?;
         mt.SetUINT32(&MF_MT_AUDIO_VALID_BITS_PER_SAMPLE, 32)?;
         mt.SetUINT32(&MF_MT_AUDIO_FLOAT_SAMPLES_PER_SECOND, rate)?;
-        mt.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * 8)?;
+        mt.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * channels * 4)?;
     }
     Ok(mt)
 }
@@ -216,17 +294,32 @@ fn make_audio_type_float(rate: u32) -> Result<windows::Win32::Media::MediaFounda
 fn make_audio_type(
     subtype: &windows::core::GUID,
     avg_bytes_per_sec: u32,
+    rate: u32,
+    channels: u32,
 ) -> Result<windows::Win32::Media::MediaFoundation::IMFMediaType> {
     let mt = unsafe { MFCreateMediaType() }.map_err(|e| anyhow!("MFCreateMediaType: {e:?}"))?;
     unsafe {
         mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
         mt.SetGUID(&MF_MT_SUBTYPE, subtype)?;
-        mt.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000)?;
-        mt.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+        mt.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, rate)?;
+        mt.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, channels)?;
         mt.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-        mt.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?; // 2ch * 16bit
+        // AAC 压缩输出按字节对齐（编码器自身声明 block alignment = 1）。
+        mt.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 1)?;
         mt.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, avg_bytes_per_sec)?;
         mt.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?; // raw AAC（MP4 要求）
+        if *subtype == MFAudioFormat_AAC {
+            // HEAACWAVEINFO（去掉 WAVEFORMATEX 部分）：AAC 编码器依赖这些字段，
+            // 缺失时 SetInputMediaType 会报 MF_E_INVALIDMEDIATYPE (0xC00D36B4)。
+            let user_data: [u8; 12] = [
+                0, 0, // wPayloadType = 0（raw AAC）
+                0x29, 0, // wAudioProfileLevelIndication = 0x29（AAC-LC）
+                0, 0, // wStructType
+                0, 0, // wReserved1
+                0, 0, 0, 0, // dwReserved2
+            ];
+            mt.SetBlob(&MF_MT_USER_DATA, &user_data)?;
+        }
     }
     Ok(mt)
 }

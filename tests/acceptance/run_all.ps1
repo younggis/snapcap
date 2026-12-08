@@ -16,6 +16,16 @@ param(
 $ErrorActionPreference = 'Stop'
 $results = @()
 
+# Keep the display awake for the duration of the run: the acceptance suite
+# drives real UI (BitBlt captures, SendKeys). An idle lock screen makes those
+# fail with invalid-handle / access-denied errors that look like product bugs.
+Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public static class SnapCapPower{[DllImport("kernel32.dll")]public static extern uint SetThreadExecutionState(uint f);}'
+# ES_CONTINUOUS(0x80000000) | ES_DISPLAY_REQUIRED(0x2) | ES_SYSTEM_REQUIRED(0x1).
+# Windows PowerShell 5.1 parses 0x80000003 as a negative Int32, so use the
+# positive decimal value directly.
+$esKeepAwake = [uint32]2147483651
+$esPrev = [SnapCapPower]::SetThreadExecutionState($esKeepAwake)
+
 function Check([string]$name, [scriptblock]$body) {
   try {
     $v = & $body
@@ -237,6 +247,7 @@ Check 'GPU window capture (QQ/WeChat/Chromium, no black bitmap)' {
   ($summary -join ' | ').Trim()
 }
 
+$null = [SnapCapPower]::SetThreadExecutionState($esPrev)
 $results | ForEach-Object { Write-Output $_ }
 if ($results | Where-Object { $_ -like 'FAIL*' }) { exit 1 }
 exit 0

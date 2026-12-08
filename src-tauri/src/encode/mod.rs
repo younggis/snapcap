@@ -131,7 +131,11 @@ fn encode_loop(
     audio_rx: crossbeam_channel::Receiver<AudioFrame>,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
-    let mut aac = AacEncoder::new().ok();
+    // 用 SinkWriter 实际接受的音频规格构造编码前端（格式 / 采样率 / 声道）。
+    let mut aac = AacEncoder::new(writer.audio_spec()).ok();
+    let mut audio_in = 0u64;
+    let mut audio_written = 0u64;
+    let mut audio_errors = 0u64;
     let mut drift = sync::DriftMonitor::default();
     let started = Instant::now();
     let mut last_backup = Instant::now();
@@ -147,6 +151,7 @@ fn encode_loop(
 
         // 先排空音频（以音频时钟为主）。
         while let Ok(audio) = audio_rx.try_recv() {
+            audio_in += 1;
             if let Some(ref mut aac_encoder) = aac {
                 match aac_encoder.encode(
                     &audio.samples,
@@ -157,12 +162,23 @@ fn encode_loop(
                     Ok(samples) => {
                         for s in samples {
                             last_audio_100ns = last_audio_100ns.max(s.timestamp_100ns);
-                            if let Err(err) = writer.write_audio(&s) {
-                                tracing::warn!("音频写入失败（继续录制）: {err:#}");
+                            match writer.write_audio(&s) {
+                                Ok(()) => audio_written += 1,
+                                Err(err) => {
+                                    if audio_errors == 0 {
+                                        tracing::warn!("音频写入失败（继续录制）: {err:#}");
+                                    }
+                                    audio_errors += 1;
+                                }
                             }
                         }
                     }
-                    Err(err) => tracing::warn!("AAC 编码失败: {err:#}"),
+                    Err(err) => {
+                        if audio_errors == 0 {
+                            tracing::warn!("AAC 编码失败: {err:#}");
+                        }
+                        audio_errors += 1;
+                    }
                 }
             }
         }
@@ -248,6 +264,8 @@ fn encode_loop(
             "没有捕获到任何视频帧，无法生成 MP4。请检查采集是否正常工作。"
         ));
     }
+    // 音频链路摘要：无声视频排查时最有用的一条日志（0 输入 = 采集/解码问题）。
+    tracing::info!("音频摘要: 输入帧={audio_in} 写入={audio_written} 错误={audio_errors}");
     let (path, size) = writer.finalize()?;
     let duration_ms = started.elapsed().as_millis() as u64;
     let result = RecordingResult {
@@ -357,7 +375,7 @@ pub fn selftest_encode(output: &std::path::Path, frames: u32, fps: u32, w: u32, 
             mf_h264::EncodeParams { width: w, height: h, fps, cqp: 20, keyframe_sec: 2 },
         )?;
         let mut writer = mp4::Mp4Writer::new(output, w, h, fps, true)?;
-        let mut aac = crate::audio::aac::AacEncoder::new()?;
+        let mut aac = crate::audio::aac::AacEncoder::new(writer.audio_spec())?;
         let duration = 10_000_000i64 / fps.max(1) as i64;
         for i in 0..frames {
             let bgra = synthetic_frame(i, w, h);

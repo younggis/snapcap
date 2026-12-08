@@ -104,7 +104,22 @@ fn run_capture(
             let bits = fmt.wBitsPerSample as usize;
             let rate = fmt.nSamplesPerSec;
             let block_align = fmt.nBlockAlign as usize;
-            let is_float = fmt.wFormatTag == 3; // WAVE_FORMAT_IEEE_FLOAT
+            // WAVE_FORMAT_IEEE_FLOAT = 3；共享模式混音格式通常是
+            // WAVE_FORMAT_EXTENSIBLE (0xFFFE)，真实子格式在 SubFormat GUID 中。
+            // 只判断 tag==3 会把 float32 误当整型解码，最终得到空采样（无声）。
+            let is_float = if fmt.wFormatTag == 3 {
+                true
+            } else if fmt.wFormatTag == 0xFFFE {
+                // WAVEFORMATEXTENSIBLE: WAVEFORMATEX(18) + union(2) + channelMask(4)
+                // + SubFormat GUID(16)，即 GUID 位于偏移 24。
+                let sub = std::ptr::read_unaligned(
+                    (mix as *const u8).add(24) as *const windows::core::GUID,
+                );
+                // KSDATAFORMAT_SUBTYPE_IEEE_FLOAT {00000003-0000-0010-8000-00AA00389B71}
+                sub == windows::core::GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71)
+            } else {
+                false
+            };
             let flags = if loopback { AUDCLNT_STREAMFLAGS_LOOPBACK } else { 0 };
             client
                 .Initialize(
@@ -150,13 +165,7 @@ fn run_capture(
                     let mut frames = 0u32;
                     let mut flags = 0u32;
                     if capturer
-                        .GetBuffer(
-                            &mut data,
-                            &mut frames,
-                            &mut flags,
-                            None,
-                            Some(std::ptr::null_mut()),
-                        )
+                        .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
                         .is_err()
                     {
                         break;
@@ -230,11 +239,17 @@ fn decode_pcm(raw: &[u8], bits: usize, channels: usize, is_float: bool) -> Vec<f
             })
             .collect();
     }
+    if bits == 32 {
+        return raw
+            .chunks_exact(4)
+            .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f32 / 2_147_483_648.0)
+            .collect();
+    }
     Vec::new()
 }
 
-/// 线性插值重采样到 48kHz。
-fn resample(samples: &[f32], from: u32, to: u32, channels: usize) -> Vec<f32> {
+/// 线性插值重采样（audio::aac 也复用：48kHz → 编码器采样率）。
+pub(crate) fn resample(samples: &[f32], from: u32, to: u32, channels: usize) -> Vec<f32> {
     if from == to || channels == 0 || samples.len() < channels {
         return samples.to_vec();
     }
@@ -284,6 +299,15 @@ mod tests {
         let raw = 0.25f32.to_le_bytes();
         let out = decode_pcm(&raw, 32, 1, true);
         assert!((out[0] - 0.25).abs() < 0.001);
+    }
+
+    #[test]
+    fn decode_s32() {
+        // 共享模式混音格式可能是 32-bit 整型 PCM；此前没有该分支，返回空采样。
+        let raw = (i32::MAX / 2).to_le_bytes();
+        let out = decode_pcm(&raw, 32, 1, false);
+        assert_eq!(out.len(), 1);
+        assert!((out[0] - 0.5).abs() < 0.001);
     }
 
     #[test]
