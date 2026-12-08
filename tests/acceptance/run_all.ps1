@@ -1,4 +1,4 @@
-<#
+﻿<#
   SnapCap acceptance script (Windows)
   Covers automatable checks from DESIGN.md section 16.3:
     AC-1: screenshot path produces a real PNG data URL quickly
@@ -74,10 +74,13 @@ Check 'Rust unit tests' {
 }
 
 $exe = Join-Path $tauriDir 'target\debug\snapcap.exe'
-if (-not (Test-Path $exe)) {
-  Push-Location $tauriDir
-  try { $o = Invoke-Quiet { cargo build 2>&1 | Out-String }; if ($LASTEXITCODE -ne 0) { throw $o } } finally { Pop-Location }
-}
+$manifest = Join-Path $tauriDir 'Cargo.toml'
+# 总是先构建：复用旧 debug 二进制会让验收跑在过期代码上。
+Push-Location $tauriDir
+try {
+  $o = Invoke-Quiet { cargo build --manifest-path $manifest 2>&1 | Out-String }
+  if ($LASTEXITCODE -ne 0) { throw $o }
+} finally { Pop-Location }
 
 Check 'All-feature verification (geometry/hotkey/settings/3 capture targets/annotation/encode/record)' {
   $out = Invoke-Quiet { & $exe --verify-all 2>&1 | Out-String }
@@ -86,6 +89,45 @@ Check 'All-feature verification (geometry/hotkey/settings/3 capture targets/anno
   $failed = $lines | Where-Object { $_ -like 'FAIL*' }
   if ($failed) { throw ($failed -join '; ') }
   "$($lines.Count) checks passed"
+}
+
+Check 'multi_monitor legacy migration (virtual -> per-monitor once)' {
+  $dir = Join-Path $env:TEMP ('snapcap-mm-migrate-' + [guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Force $dir | Out-Null
+  # 用 .NET 进程 API 显式传环境变量并同步等待：GUI 子系统的 release exe 在
+  # PowerShell `&` 下不会可靠继承/等待，cmd 形式在不同上下文也不稳定。
+  $runWithConfig = {
+    param($exePath, $configDir)
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exePath
+    $psi.Arguments = '--output-dir'
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.EnvironmentVariables['SNAPCAP_CONFIG_DIR'] = $configDir
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $null = $p.StandardOutput.ReadToEnd()
+    $null = $p.StandardError.ReadToEnd()
+    $p.WaitForExit()
+    if ($p.ExitCode -ne 0) { throw "snapcap --output-dir exited $($p.ExitCode)" }
+  }
+  try {
+    $json = '{"capture":{"multi_monitor":"virtual"},"paths":{"output_dir":"' + ($dir -replace '\\', '\\') + '\\out"}}'
+    [IO.File]::WriteAllText((Join-Path $dir 'settings.json'), $json, (New-Object Text.UTF8Encoding($false)))
+    & $runWithConfig $exe $dir
+    $m1 = (Get-Content (Join-Path $dir 'settings.json') -Raw | ConvertFrom-Json).capture.multi_monitor
+    if ($m1 -ne 'per-monitor') { throw "first run did not migrate: $m1" }
+    # 用户之后主动选择「全部屏幕」不应被再次覆盖（标记文件已存在）。
+    $s = Get-Content (Join-Path $dir 'settings.json') -Raw | ConvertFrom-Json
+    $s.capture.multi_monitor = 'virtual'
+    [IO.File]::WriteAllText((Join-Path $dir 'settings.json'), ($s | ConvertTo-Json -Depth 10), (New-Object Text.UTF8Encoding($false)))
+    & $runWithConfig $exe $dir
+    $m2 = (Get-Content (Join-Path $dir 'settings.json') -Raw | ConvertFrom-Json).capture.multi_monitor
+    if ($m2 -ne 'virtual') { throw "user choice overwritten: $m2" }
+    'virtual -> per-monitor, later choice preserved'
+  } finally {
+    Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+  }
 }
 
 $png = Join-Path $env:TEMP 'snapcap-acceptance.png'
@@ -158,15 +200,13 @@ Check 'E2E window capture UI (recognition + real Enter + PNG file)' {
   ($summary -join ' | ').Trim()
 }
 
-foreach ($mode in @('per-monitor', 'virtual')) {
-  Check "E2E full-screen capture mode ($mode)" {
-    $e2e = Join-Path $PSScriptRoot 'e2e_display.ps1'
-    if (-not (Test-Path $e2e)) { throw 'e2e_display.ps1 not found' }
-    $out = Invoke-Quiet { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $e2e -Exe (Join-Path $Repo 'releases\snapcap.exe') -Repo $Repo -Mode $mode 2>&1 | Out-String }
-    if ($LASTEXITCODE -ne 0) { throw ($out.Trim() -replace '\s+', ' ') }
-    $summary = $out -split "`n" | Where-Object { $_ -match '^(SETTINGS|DISPLAYS|CAPTURE|RESULT)' }
-    ($summary -join ' | ').Trim()
-  }
+Check 'E2E full-screen capture defaults to current display' {
+  $e2e = Join-Path $PSScriptRoot 'e2e_display.ps1'
+  if (-not (Test-Path $e2e)) { throw 'e2e_display.ps1 not found' }
+  $out = Invoke-Quiet { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $e2e -Exe (Join-Path $Repo 'releases\snapcap.exe') -Repo $Repo -Mode per-monitor 2>&1 | Out-String }
+  if ($LASTEXITCODE -ne 0) { throw ($out.Trim() -replace '\s+', ' ') }
+  $summary = $out -split "`n" | Where-Object { $_ -match '^(SETTINGS|DISPLAYS|CAPTURE|RESULT)' }
+  ($summary -join ' | ').Trim()
 }
 
 Check 'E2E recorder pause/stop visible with audio error (short window)' {

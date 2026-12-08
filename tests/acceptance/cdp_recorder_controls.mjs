@@ -1,7 +1,7 @@
 /**
  * 录制控制台控制按钮端到端回归（WebView2 CDP）：
- * 在音频不可用（错误提示出现）且窗口较矮（380×520）时，断言暂停/停止按钮
- * 仍在可视区域内——防止错误卡片把控制按钮挤出屏幕导致无法停止录制。
+ * 在矮窗口（380×520）并注入超高滚动内容（等价于错误提示占位）时，断言
+ * 暂停/停止按钮仍在可视区域内——防止错误卡片把控制按钮挤出屏幕。
  *
  * 用法: node cdp_recorder_controls.mjs <port>
  * 退出码 0 表示通过。
@@ -104,25 +104,42 @@ try {
   })()`)
   if (existing) await sleep(1500)
 
-  // 从录制台开始录制（默认音频开启 -> 触发音频不可用错误）
+  // 从录制台开始录制
   if (!(await evaluate(rec, `(() => {
     const b = [...document.querySelectorAll('button')].find(x => x.textContent.includes('开始录制'))
     if (!b) return false
     b.click(); return true
   })()`))) throw new Error('start button not found')
-
-  // 等待录制状态与错误提示都出现
   await waitEval(rec, `(() => {
     const s = document.querySelector('.status-badge')?.textContent || ''
-    return s.includes('正在录制') && !!document.querySelector('.error-card')
+    return s.includes('正在录制')
   })()`, 20000)
   await sleep(300)
 
-  const state = await evaluate(rec, probe)
+  let state = await evaluate(rec, probe)
   console.log(`STATE=${JSON.stringify(state)}`)
-  if (!state.hasError) throw new Error('expected audio-unavailable error card')
+  // 音频开启时不应出现采集错误（回归：WASAPI 初始化握手缺陷导致必然报「音频不可用」）。
+  if (state.hasError) throw new Error(`unexpected capture error while recording: ${state.errMsg}`)
   if (!state.pause || !state.pause.visible) throw new Error('pause button not visible in viewport')
   if (!state.stop || !state.stop.visible) throw new Error('stop button not visible in viewport')
+
+  // 回归：错误提示/长内容曾把控制按钮挤出矮窗口。这里直接向滚动区注入
+  // 一个超高占位块（等价于错误卡片占用的高度），断言固定底栏按钮仍完整可见。
+  await evaluate(rec, `(() => {
+    const area = document.querySelector('.scroll-area')
+    if (!area) return false
+    const filler = document.createElement('div')
+    filler.id = 'e2e-tall-content'
+    filler.style.height = '800px'
+    area.appendChild(filler)
+    return true
+  })()`)
+  await sleep(200)
+  state = await evaluate(rec, probe)
+  console.log(`TALL STATE=${JSON.stringify(state)}`)
+  if (!state.pause || !state.pause.visible) throw new Error('pause button pushed out of viewport by tall content')
+  if (!state.stop || !state.stop.visible) throw new Error('stop button pushed out of viewport by tall content')
+  await evaluate(rec, `document.getElementById('e2e-tall-content')?.remove()`)
 
   // 验证停止按钮真正可用：点击后状态回到准备就绪
   await evaluate(rec, `(() => {

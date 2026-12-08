@@ -1,4 +1,4 @@
-# SnapCap window-capture end-to-end acceptance (real UI over WebView2 CDP).
+﻿# SnapCap window-capture end-to-end acceptance (real UI over WebView2 CDP).
 #
 # Flow: launch a controlled WinForms target window, launch SnapCap with an
 # isolated config/output directory, click the "window" entry, select the real

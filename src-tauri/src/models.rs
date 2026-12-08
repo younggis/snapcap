@@ -50,7 +50,7 @@ impl Rect {
 }
 
 /// 截图 / 录制的目标。
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CaptureTarget {
     /// 屏幕上的一块矩形区域（虚拟桌面坐标）。

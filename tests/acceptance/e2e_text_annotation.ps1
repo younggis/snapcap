@@ -1,4 +1,4 @@
-# SnapCap text-annotation end-to-end acceptance (real UI over WebView2 CDP).
+﻿# SnapCap text-annotation end-to-end acceptance (real UI over WebView2 CDP).
 #
 # Verifies that text annotations commit on a real Enter key and that the chosen
 # color is applied — regressions caused by a globally-registered Enter hotkey

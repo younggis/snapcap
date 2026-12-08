@@ -1,4 +1,4 @@
-# Create a controlled real Win32 window as the window-capture regression target.
+﻿# Create a controlled real Win32 window as the window-capture regression target.
 # It is topmost and writes HWND / physical rectangle to JSON for the CDP test.
 param(
   [string]$Report = (Join-Path $env:TEMP 'snapcap-window-target.json')

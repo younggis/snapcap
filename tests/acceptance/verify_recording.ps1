@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Verify a produced MP4 with ffprobe (DEVELOPMENT / CI ACCEPTANCE TOOL ONLY).
 

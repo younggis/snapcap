@@ -1,4 +1,4 @@
-# SnapCap GPU-rendered window capture acceptance (real UI over WebView2 CDP).
+﻿# SnapCap GPU-rendered window capture acceptance (real UI over WebView2 CDP).
 #
 # Unlike the WinForms target in e2e_window.ps1, WeChat / QQ / Chromium windows
 # are drawn by DWM (GPU composition). GetWindowDC + BitBlt returns an all-black

@@ -42,11 +42,11 @@ powershell -ExecutionPolicy Bypass -File .\e2e_window.ps1 `
 
 ### 多显示器策略（e2e_display.ps1）
 
-`cdp_display_flow.mjs` + `e2e_display.ps1` 验证「全屏」截图按 `capture.multi_monitor` 设置抓对范围：`per-monitor`（默认）只抓 `current_display`（应用窗口所在屏），`virtual` 抓整个虚拟桌面。脚本对两种模式各跑一次，断言 PNG 尺寸与对应目标一致。`run_all.ps1` 已包含两项（`E2E full-screen capture mode (per-monitor/virtual)`）。
+`cdp_display_flow.mjs` + `e2e_display.ps1` 验证「全屏」截图按 `capture.multi_monitor` 设置抓对范围：`per-monitor`（默认）只抓 `current_display`（应用窗口所在屏），`virtual` 抓整个虚拟桌面（可用 `-Mode virtual` 手动运行，脚本会预写迁移标记）。`run_all.ps1` 默认只跑 `per-monitor`（用户要求的默认行为）；两种模式的解析逻辑另有 Rust 单元测试覆盖（`resolve_target_with`）。
 
 ### 录制控制台控制按钮（e2e_recorder_controls.ps1）
 
-`cdp_recorder_controls.mjs` + `e2e_recorder_controls.ps1` 在 380×520 矮窗口下开启录制（默认音频开启触发「音频不可用」错误提示），断言暂停/停止按钮仍在可视区域内且点击「停止」能结束录制。回归此前错误卡片把控制按钮挤出屏幕的问题。`run_all.ps1` 已包含该检查项（`E2E recorder pause/stop visible with audio error`）。
+`cdp_recorder_controls.mjs` + `e2e_recorder_controls.ps1` 在 380×520 矮窗口下开启录制，断言：无采集错误、暂停/停止按钮在可视区域内、注入超高滚动内容后按钮仍可见、点击「停止」能结束录制，且产物 MP4 同时含视频与音频流（ffprobe 可用时）。回归此前错误卡片把控制按钮挤出屏幕的问题。`run_all.ps1` 已包含该检查项。
 
 ### GPU 渲染窗口（gpu_window.ps1）
 

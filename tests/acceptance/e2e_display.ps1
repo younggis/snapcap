@@ -1,4 +1,4 @@
-# SnapCap multi-monitor policy end-to-end acceptance (real UI over WebView2 CDP).
+﻿# SnapCap multi-monitor policy end-to-end acceptance (real UI over WebView2 CDP).
 #
 # Verifies that the "full screen" capture respects capture.multi_monitor:
 #   - per-monitor (default): captures only the current display (app window's screen)
@@ -35,6 +35,8 @@ $settingsJson = @{
   (Join-Path $configDir 'settings.json'), $settingsJson,
   (New-Object System.Text.UTF8Encoding($false))
 )
+# 显式指定模式即代表“用户已选择”：预先写入一次性迁移标记，避免旧默认值迁移覆盖本测试的设置。
+[System.IO.File]::WriteAllText((Join-Path $configDir 'multimon_v2.migrated'), '1')
 
 if ($Port -le 0) {
   $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)

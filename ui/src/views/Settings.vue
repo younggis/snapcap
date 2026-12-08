@@ -15,7 +15,7 @@ import {
   type ScreenshotOptions,
 } from '../types'
 
-const { settings, loading, load, save } = useSettings()
+const { settings, loading, synced, load, save } = useSettings()
 const capture = useCapture()
 const { theme, set: setTheme } = useTheme()
 
@@ -37,7 +37,8 @@ function notify(message: string, kind: 'info' | 'error' | 'success' = 'info') {
 }
 
 watch(settings, () => {
-  if (!ready.value) return
+  // 未成功读取过后端设置时不能保存：否则一次读取失败会把默认值写回覆盖用户配置。
+  if (!ready.value || !synced.value) return
   window.clearTimeout(savedTimer)
   savedTimer = window.setTimeout(async () => {
     await save()

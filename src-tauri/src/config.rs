@@ -226,17 +226,44 @@ pub fn settings_path() -> Result<PathBuf> {
 /// 读取设置；文件不存在或解析失败时回退到默认值（保证应用始终可用）。
 pub fn load_settings() -> Result<Settings> {
     let path = settings_path()?;
-    if !path.exists() {
-        return Ok(Settings::default());
-    }
-    let text = fs::read_to_string(&path)
-        .with_context(|| format!("读取设置失败: {}", path.display()))?;
-    match serde_json::from_str::<Settings>(&text) {
-        Ok(settings) => Ok(settings),
-        Err(err) => {
-            tracing::warn!("settings.json 解析失败，使用默认配置: {err}");
-            Ok(Settings::default())
+    let mut settings = if !path.exists() {
+        Settings::default()
+    } else {
+        let text = fs::read_to_string(&path)
+            .with_context(|| format!("读取设置失败: {}", path.display()))?;
+        match serde_json::from_str::<Settings>(&text) {
+            Ok(settings) => settings,
+            Err(err) => {
+                tracing::warn!("settings.json 解析失败，使用默认配置: {err}");
+                Settings::default()
+            }
         }
+    };
+    migrate_legacy_multi_monitor(&mut settings);
+    Ok(settings)
+}
+
+/// 一次性迁移 `capture.multi_monitor`。
+///
+/// 旧版本该字段没有界面入口，持久化的 `"virtual"` 只可能来自当时的默认值，
+/// 而不是用户选择。升级后首次加载时改为 `per-monitor`（只抓当前屏），并写入
+/// 标记文件；之后用户在设置里选择「全部屏幕」不会被再次覆盖。
+fn migrate_legacy_multi_monitor(settings: &mut Settings) {
+    let Ok(dir) = config_dir() else { return };
+    let marker = dir.join("multimon_v2.migrated");
+    if marker.exists() {
+        return;
+    }
+    if settings.capture.multi_monitor == MultiMonitorMode::Virtual {
+        settings.capture.multi_monitor = MultiMonitorMode::PerMonitor;
+        if let Err(err) = save_settings(settings) {
+            tracing::warn!("迁移 multi_monitor 设置失败，下次重试: {err:#}");
+            return; // 不写标记，下次启动重试
+        }
+        tracing::info!("已将旧的 multi_monitor=virtual 迁移为 per-monitor（仅当前屏）");
+    }
+    if let Err(err) = fs::write(&marker, b"1") {
+        tracing::warn!("写入 multi_monitor 迁移标记失败: {err:#}");
     }
 }
 

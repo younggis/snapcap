@@ -1,4 +1,4 @@
-# SnapCap recorder control-buttons end-to-end acceptance (real UI over WebView2 CDP).
+﻿# SnapCap recorder control-buttons end-to-end acceptance (real UI over WebView2 CDP).
 #
 # Regression: when the audio-unavailable error card is shown in a short
 # recorder window (380x520), the pause/stop buttons must remain visible and
@@ -25,7 +25,9 @@ $work = Join-Path $env:TEMP ('snapcap-recctl-e2e-' + [guid]::NewGuid().ToString(
 $configDir = Join-Path $work 'config'
 $outputDir = Join-Path $work 'out'
 New-Item -ItemType Directory -Force -Path $configDir, $outputDir | Out-Null
-# 音频开启以触发音频不可用错误提示（默认 audio.system = true）
+# Audio enabled (default audio.system = true) so the recording exercises the WASAPI path.
+# Keep comments ASCII: Windows PowerShell reads BOM-less .ps1 as the ANSI code page,
+# and a UTF-8 Chinese comment can swallow the next line.
 $settingsJson = '{"audio":{"system":true,"mic":false,"system_gain":1,"mic_gain":1},"paths":{"output_dir":"' + ($outputDir -replace '\\', '\\') + '"}}'
 [System.IO.File]::WriteAllText(
   (Join-Path $configDir 'settings.json'), $settingsJson,
@@ -65,6 +67,20 @@ try {
 
   & $node.Source $flowScript $Port
   if ($LASTEXITCODE -ne 0) { throw "CDP recorder controls flow failed with exit code $LASTEXITCODE" }
+
+  # The recorded MP4 must contain both video and audio streams (proof that WASAPI init succeeded).
+  $mp4 = Get-ChildItem $outputDir -Filter '*.mp4' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $mp4) { throw "no MP4 written to $outputDir" }
+  $ffprobe = Get-Command ffprobe -ErrorAction SilentlyContinue
+  if ($ffprobe) {
+    $types = & $ffprobe.Source -v error -show_entries stream=codec_type -of csv=p=0 $mp4.FullName 2>&1
+    $streams = ($types -join ',').Trim()
+    Write-Output "MP4 streams: $streams"
+    if ($streams -notmatch 'video') { throw "MP4 has no video stream: $streams" }
+    if ($streams -notmatch 'audio') { throw "MP4 has no audio stream: $streams" }
+  } else {
+    Write-Output 'MP4 audio check skipped (ffprobe not found)'
+  }
 
   $ok = $true
   Write-Output 'RESULT: PASS'

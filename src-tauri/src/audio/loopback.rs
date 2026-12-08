@@ -45,8 +45,9 @@ pub(crate) fn spawn_wasapi_capture(
     let join = std::thread::Builder::new()
         .name("snapcap-wasapi".into())
         .spawn(move || {
-            let result = run_capture(tx, mute, stop_thread, endpoint, loopback);
-            let _ = init_tx.send(result);
+            // 初始化结果由 run_capture 在采集真正启动后立即发送；
+            // 采集循环正常运行时不会返回，所以不能等它结束再发。
+            let _ = run_capture(tx, mute, stop_thread, endpoint, loopback, init_tx);
         })?;
 
     // 关键：绝不能无限等待 WASAPI 初始化（某些设备/虚拟声卡会卡住），
@@ -71,10 +72,12 @@ fn run_capture(
     stop: Arc<AtomicBool>,
     endpoint: Endpoint,
     loopback: bool,
+    init_tx: std::sync::mpsc::Sender<Result<()>>,
 ) -> Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
 
+        let init_ok = init_tx.clone();
         let result = (|| -> Result<()> {
             // CLSID_MMDeviceEnumerator = {BCDE0395-E52F-467C-8E3D-C4579291692E}
             let clsid = GUID::from_u128(0xbcde0395_e52f_467c_8e3d_c4579291692e);
@@ -119,6 +122,11 @@ fn run_capture(
                 .GetService::<IAudioCaptureClient>()
                 .map_err(|e| anyhow!("GetService(IAudioCaptureClient): {e:?}"))?;
             client.Start().map_err(|e| anyhow!("IAudioClient::Start: {e:?}"))?;
+
+            // 初始化完成：必须在进入采集循环之前通知等待方。此前是等
+            // run_capture 整体返回后才发送，而采集循环正常运行不会返回，
+            // 等待方 2 秒后必然超时，音频被误判为「不可用」。
+            let _ = init_ok.send(Ok(()));
 
             let source = if loopback || endpoint == Endpoint::Render {
                 AudioSource::System
@@ -187,6 +195,10 @@ fn run_capture(
             CoUninitialize();
             Ok(())
         })();
+        // 初始化失败时把真实错误交回等待方（成功时已提前发送 Ok）。
+        if let Err(err) = &result {
+            let _ = init_tx.send(Err(anyhow!("{err:#}")));
+        }
         result
     }
 }

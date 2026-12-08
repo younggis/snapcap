@@ -462,25 +462,40 @@ pub async fn overlay_submit(
 ///
 /// 在命令入口统一解析，这样主界面按钮、全局热键、录制台三条路径行为一致。
 fn resolve_target(target: CaptureTarget, app: &AppHandle, state: &AppState) -> CaptureTarget {
+    let mode = state.config.read().capture.multi_monitor;
+    let display = if mode == crate::config::MultiMonitorMode::PerMonitor {
+        match current_display_impl(app) {
+            Ok(d) => Some(d),
+            Err(err) => {
+                tracing::warn!("解析当前显示器失败，回退整屏: {err:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(d) = &display {
+        tracing::info!(
+            "full -> 当前显示器 hwnd={} rect={}x{}",
+            d.handle, d.rect.width, d.rect.height
+        );
+    }
+    resolve_target_with(target, mode, display)
+}
+
+/// `resolve_target` 的纯逻辑部分（不依赖 AppHandle，便于单元测试）。
+fn resolve_target_with(
+    target: CaptureTarget,
+    mode: crate::config::MultiMonitorMode,
+    display: Option<DisplayInfo>,
+) -> CaptureTarget {
     use crate::config::MultiMonitorMode;
-    if state.config.read().capture.multi_monitor != MultiMonitorMode::PerMonitor {
+    if mode != MultiMonitorMode::PerMonitor || !matches!(target, CaptureTarget::Full) {
         return target;
     }
-    if !matches!(target, CaptureTarget::Full) {
-        return target;
-    }
-    match current_display_impl(app) {
-        Ok(d) => {
-            tracing::info!(
-                "full -> 当前显示器 hwnd={} rect={}x{}",
-                d.handle, d.rect.width, d.rect.height
-            );
-            CaptureTarget::Display { monitor_handle: d.handle }
-        }
-        Err(err) => {
-            tracing::warn!("解析当前显示器失败，回退整屏: {err:#}");
-            target
-        }
+    match display {
+        Some(d) => CaptureTarget::Display { monitor_handle: d.handle },
+        None => target,
     }
 }
 
@@ -1022,5 +1037,56 @@ mod tests {
     fn overlay_url_rejects_unknown_mode() {
         let base = tauri::Url::parse("http://tauri.localhost/index.html").unwrap();
         assert!(overlay_navigation_url(base, "malware").is_err());
+    }
+
+    fn display(handle: isize) -> DisplayInfo {
+        DisplayInfo {
+            handle,
+            name: "\\\\.\\DISPLAY2".to_string(),
+            is_primary: false,
+            rect: Rect::new(2560, 0, 2560, 1440),
+            scale_factor: 1.0,
+        }
+    }
+
+    #[test]
+    fn per_monitor_resolves_full_to_current_display() {
+        use crate::config::MultiMonitorMode;
+        let resolved = resolve_target_with(
+            CaptureTarget::Full,
+            MultiMonitorMode::PerMonitor,
+            Some(display(42)),
+        );
+        assert!(matches!(resolved, CaptureTarget::Display { monitor_handle: 42 }));
+    }
+
+    #[test]
+    fn virtual_keeps_full_desktop() {
+        use crate::config::MultiMonitorMode;
+        let resolved = resolve_target_with(
+            CaptureTarget::Full,
+            MultiMonitorMode::Virtual,
+            Some(display(42)),
+        );
+        assert!(matches!(resolved, CaptureTarget::Full));
+    }
+
+    #[test]
+    fn per_monitor_leaves_explicit_targets_untouched() {
+        use crate::config::MultiMonitorMode;
+        let region = CaptureTarget::Region { rect: Rect::new(10, 20, 30, 40) };
+        let resolved = resolve_target_with(
+            region.clone(),
+            MultiMonitorMode::PerMonitor,
+            Some(display(42)),
+        );
+        assert_eq!(resolved, region);
+    }
+
+    #[test]
+    fn per_monitor_without_display_falls_back_to_full() {
+        use crate::config::MultiMonitorMode;
+        let resolved = resolve_target_with(CaptureTarget::Full, MultiMonitorMode::PerMonitor, None);
+        assert!(matches!(resolved, CaptureTarget::Full));
     }
 }
